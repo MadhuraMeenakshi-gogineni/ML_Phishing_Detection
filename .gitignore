@@ -1,0 +1,17 @@
+.venv/
+venv/
+venv312/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.streamlit/secrets.toml
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+data/
+dataset/
+archive.zip
+app_backup_*.py
+src/*_backup.py
