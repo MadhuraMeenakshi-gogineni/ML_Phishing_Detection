@@ -1,3 +1,4 @@
+
 import sys
 from pathlib import Path
 
@@ -20,7 +21,12 @@ except Exception as exc:
 
 BASE_DIR = Path(__file__).resolve().parent
 SRC_DIR = BASE_DIR / "src"
-sys.path.insert(0, str(SRC_DIR))
+
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
 from combined_feature_extraction import extract_all_features, EXPECTED_FEATURES
 
@@ -29,7 +35,7 @@ try:
 except Exception:
     extract_statistical_report = None
 
-MODEL_PATH = BASE_DIR / "models" / "experimental_phishing_rf_25_candidate.pkl"
+MODEL_PATH = BASE_DIR / "models" / "final_phishing_rf_25_verified.pkl"
 
 st.set_page_config(
     page_title="Phishing Website Detection",
@@ -298,6 +304,32 @@ with automatic_tab:
         if not url.strip():
             st.warning("Please enter a URL.")
         else:
+            # Check threat intelligence FIRST. This can still identify a URL
+            # when the Ethernet gateway prevents webpage fetching.
+            feed_result = None
+            if extract_statistical_report is not None:
+                try:
+                    with st.spinner("Checking the current OpenPhish feed..."):
+                        feed_result = extract_statistical_report(url.strip())
+                    if feed_result == -1:
+                        st.error("🚨 CONFIRMED PHISHING: URL is present in the current OpenPhish feed.")
+                        st.info(
+                            "The URL matched the external phishing feed. "
+                            "This result does not depend on webpage fetching."
+                        )
+                        st.stop()
+                    elif feed_result == 1:
+                        st.info(
+                            "OpenPhish: URL was not found in the current feed. "
+                            "Absence from this feed does NOT prove the site is legitimate."
+                        )
+                    else:
+                        st.warning("OpenPhish check unavailable; continuing with webpage analysis.")
+                except Exception as feed_exc:
+                    st.warning(f"OpenPhish check unavailable: {feed_exc}")
+            else:
+                st.warning("OpenPhish threat-feed check is not configured.")
+
             try:
                 with st.spinner("Extracting URL, webpage and domain features..."):
                     extracted, final_url, redirect_count = extract_all_features(
@@ -306,29 +338,6 @@ with automatic_tab:
 
                 st.write("Final URL:", final_url)
                 st.write("HTTP redirect count:", redirect_count)
-
-                # Threat-feed membership is supplementary information, not
-                # one of the 25 Random Forest input features.
-                if extract_statistical_report is not None:
-                    try:
-                        with st.spinner("Checking the current OpenPhish feed..."):
-                            feed_result = extract_statistical_report(url.strip())
-
-                        if feed_result == -1:
-                            st.error(
-                                "OpenPhish: URL is present in the current phishing feed."
-                            )
-                        elif feed_result == 1:
-                            st.info(
-                                "OpenPhish: URL was not found in the current feed. "
-                                "This does not prove the site is legitimate."
-                            )
-                        else:
-                            st.warning("OpenPhish: feed result is unavailable.")
-                    except Exception as feed_exc:
-                        st.warning(f"OpenPhish check unavailable: {feed_exc}")
-                else:
-                    st.caption("OpenPhish threat-feed check is not configured.")
 
                 missing = [
                     name for name in model_features if name not in extracted
@@ -347,70 +356,196 @@ with automatic_tab:
                     width="stretch"
                 )
 
+            
                 if missing:
                     st.error(
                         "Required model features are not implemented: "
                         + ", ".join(missing)
                     )
+
                 elif unavailable:
-                    st.error(
-                        "Prediction stopped because these features are unavailable: "
-                        + ", ".join(unavailable)
-                    )
+                    whois_features = {
+                        "Domain_registeration_length",
+                        "age_of_domain"
+                    }
+
+                    if set(unavailable) != whois_features:
+                        st.error(
+                            "Prediction stopped because these features "
+                            "are unavailable: " + ", ".join(unavailable)
+                        )
+
+                    else:
+                        invalid = [
+                            name for name in model_features
+                            if name not in unavailable
+                            and extracted[name] not in (-1, 0, 1)
+                        ]
+
+                        if invalid:
+                            st.error(
+                                "Invalid feature encoding for: "
+                                + ", ".join(invalid)
+                            )
+                        else:
+                            st.warning(
+                                "WHOIS registration information is unavailable. "
+                                "Running a four-scenario sensitivity analysis "
+                                "instead of assuming actual domain dates."
+                            )
+
+                            scenarios = [
+                                (-1, -1),
+                                (-1, 1),
+                                (1, -1),
+                                (1, 1)
+                            ]
+
+                            scenario_results = []
+                            phishing_index = list(model.classes_).index(-1)
+
+                            for registration_value, age_value in scenarios:
+                                scenario_features = extracted.copy()
+
+                                scenario_features[
+                                    "Domain_registeration_length"
+                                ] = registration_value
+
+                                scenario_features["age_of_domain"] = age_value
+
+                                scenario_df = pd.DataFrame(
+                                    [[scenario_features[name]
+                                      for name in model_features]],
+                                    columns=model_features
+                                )
+
+                                probabilities = model.predict_proba(
+                                    scenario_df
+                                )[0]
+
+                                phishing_probability = float(
+                                    probabilities[phishing_index]
+                                )
+
+                                prediction = (
+                                    -1 if phishing_probability >= phishing_threshold
+                                    else 1
+                                )
+
+                                scenario_results.append({
+                                    "Registration length": registration_value,
+                                    "Domain age": age_value,
+                                    "Phishing probability (%)":
+                                        round(phishing_probability * 100, 2),
+                                    "Classification":
+                                        "Phishing" if prediction == -1
+                                        else "Legitimate",
+                                    "Prediction": prediction
+                                })
+
+                            st.subheader("WHOIS sensitivity analysis")
+
+                            results_df = pd.DataFrame(scenario_results)
+
+                            st.dataframe(
+                                results_df.drop(columns=["Prediction"]),
+                                width="stretch"
+                            )
+
+                            predictions = {
+                                result["Prediction"]
+                                for result in scenario_results
+                            }
+
+                            probabilities = [
+                                result["Phishing probability (%)"]
+                                for result in scenario_results
+                            ]
+
+                            st.caption(
+                                f"Phishing probability range: "
+                                f"{min(probabilities):.2f}%–"
+                                f"{max(probabilities):.2f}%"
+                            )
+
+                            if len(predictions) == 1:
+                                stable_label = (
+                                    "Phishing" if -1 in predictions
+                                    else "Legitimate"
+                                )
+
+                                st.success(
+                                    "Classification is stable across all "
+                                    f"four WHOIS scenarios: {stable_label}."
+                                )
+                            else:
+                                st.error(
+                                    "INCONCLUSIVE: The classification changes "
+                                    "across WHOIS scenarios. No final prediction "
+                                    "is made."
+                                )
+
+                            st.info(
+                                "These are hypothetical feature scenarios, "
+                                "not verified domain registration dates. "
+                                "The sensitivity result should not be treated "
+                                "as a confirmed classification."
+                            )
+
                 else:
                     input_df = pd.DataFrame(
                         [[extracted[name] for name in model_features]],
                         columns=model_features
                     )
 
-                    # The training dataset uses the discrete -1/0/+1 encoding.
                     invalid = [
                         name for name in model_features
                         if extracted[name] not in (-1, 0, 1)
                     ]
+
                     if invalid:
                         st.error(
-                            "Extracted values do not use the expected -1/0/+1 "
-                            "encoding for: " + ", ".join(invalid)
+                            "Extracted values do not use the expected "
+                            "-1/0/+1 encoding for: " + ", ".join(invalid)
                         )
                     else:
-                        show_prediction(model, input_df, phishing_threshold)
+                        show_prediction(
+                            model, input_df, phishing_threshold
+                        )
+
                         show_shap(
                             model, load_explainer(model),
                             input_df, model_features
                         )
+    
 
             except Exception as exc:
                 error_message = str(exc)
                 error_lower = error_message.lower()
-
-                # A private IP or unusual port encountered while following a
-                # redirect can indicate that a network gateway/filter has
-                # intercepted the request. Do not pass this destination to
-                # the model and do not label it as phishing.
-                blocked_redirect_indicators = (
+                blocked_indicators = (
                     "non-standard port",
                     "private or non-public network address",
                     "unable to resolve website hostname",
+                    "network is unreachable",
+                    "connection refused",
+                    "connection reset",
+                    "proxy",
                 )
 
-                if any(
-                    indicator in error_lower
-                    for indicator in blocked_redirect_indicators
-                ):
-                    st.error("🛡️ Network/security redirect blocked")
+                if any(indicator in error_lower for indicator in blocked_indicators):
+                    st.error("🛡️ NETWORK / SECURITY GATEWAY BLOCKED ANALYSIS")
                     st.warning(
-                        "The requested website redirected to a destination "
-                        "that this application does not allow. This can happen "
-                        "when a network gateway or web-filtering system "
-                        "intercepts the request."
+                        "The network prevented the application from retrieving "
+                        "the webpage (for example, by redirecting it to a private "
+                        "filtering gateway). This is not evidence that the "
+                        "submitted website itself is phishing."
                     )
                     st.code(error_message)
                     st.info(
-                        "No Random Forest prediction was made. This message "
-                        "does not mean the original website is phishing. "
-                        "Keep the private-IP and non-standard-port protections "
-                        "enabled."
+                        "No Random Forest prediction was made because all "
+                        "25 required features were not available. OpenPhish "
+                        "was checked separately above; a URL absent from that "
+                        "feed is not thereby legitimate."
                     )
                 else:
                     st.error(f"Website analysis failed: {error_message}")

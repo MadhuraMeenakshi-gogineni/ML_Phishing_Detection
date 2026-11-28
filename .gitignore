@@ -10,8 +10,19 @@ __pycache__/
 !.env.example
 .DS_Store
 Thumbs.db
-data/
+data/raw/*.csv
+data/processed/*.csv
+data/processed/*.json
 dataset/
 archive.zip
 app_backup_*.py
 src/*_backup.py
+models/backups/
+
+# Local datasets and experimental reports
+data/
+reports/
+
+# Keep only the deployed model
+models/*.pkl
+!models/final_phishing_rf_25_verified.pkl

@@ -77,11 +77,19 @@ def extract_all_features(url):
         name: all_features[name] for name in EXPECTED_FEATURES
     }
 
-    # Never silently invent values for network-dependent features.
+        # WHOIS features may be unavailable for shared-hosting domains.
+    # Allow only these two missing values to reach the app's
+    # sensitivity-analysis fallback.
+    whois_features = {
+        "Domain_registeration_length",
+        "age_of_domain"
+    }
+
     unavailable = [
         name for name, value in ordered_features.items()
-        if value is None
+        if value is None and name not in whois_features
     ]
+
     invalid = [
         name for name, value in ordered_features.items()
         if value is not None and value not in (-1, 0, 1)
@@ -89,14 +97,21 @@ def extract_all_features(url):
 
     if unavailable or invalid:
         details = []
+
         if unavailable:
-            details.append("Unavailable features: " + ", ".join(unavailable))
+            details.append(
+                "Unavailable features: " + ", ".join(unavailable)
+            )
+
         if invalid:
-            details.append("Invalid feature values: " + ", ".join(invalid))
+            details.append(
+                "Invalid feature values: " + ", ".join(invalid)
+            )
+
         raise RuntimeError(
-            "Website analysis could not produce a complete, valid 25-feature "
-            "input. " + "; ".join(details) +
-            ". Check the network and retry. No prediction was made."
+            "Website analysis could not produce a complete, valid "
+            "25-feature input. " + "; ".join(details) +
+            ". No prediction was made."
         )
 
     return ordered_features, final_url, redirect_count

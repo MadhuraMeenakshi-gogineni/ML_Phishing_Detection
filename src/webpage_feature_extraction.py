@@ -1,8 +1,10 @@
-
 import requests
 import socket
 import ipaddress
 import tldextract
+import ssl
+from datetime import datetime, timezone
+from requests.exceptions import SSLError, ConnectionError, Timeout, RequestException
 
 from bs4 import BeautifulSoup
 from urllib.parse import urlparse, urljoin
@@ -38,43 +40,42 @@ def validate_public_url(url):
     if parsed.username or parsed.password:
         raise ValueError("URLs containing credentials are not allowed")
 
-    if parsed.port not in (None, 80, 443):
-      print("BLOCKED URL:", url)
-      print("BLOCKED HOST:", parsed.hostname)
-      print("BLOCKED PORT:", parsed.port)
-
-      raise ValueError(
-        f"Non-standard port {parsed.port} detected "
-        f"for {parsed.hostname}"
-    )
-    
     hostname = parsed.hostname
 
+    # Resolve first so private gateway redirects are identified before
+    # the non-standard-port check (e.g. 172.16.x.x:8090).
     try:
         addresses = socket.getaddrinfo(
             hostname,
             parsed.port or (443 if parsed.scheme == "https" else 80),
             type=socket.SOCK_STREAM
         )
-
     except socket.gaierror:
-        raise ValueError("Unable to resolve website hostname")
+        raise ValueError(
+            f"Unable to resolve website hostname: {hostname}"
+        )
 
     resolved_ips = set()
-
     for address in addresses:
-
         ip = ipaddress.ip_address(address[4][0])
-
         if not ip.is_global:
             raise ValueError(
-                "Private or non-public network addresses are blocked"
+                "Private or non-public network destination blocked "
+                f"({hostname} -> {ip}). This may be a network security "
+                "gateway intercepting the request, or an unsafe redirect. "
+                "No website prediction was made."
             )
-
         resolved_ips.add(str(ip))
 
     if not resolved_ips:
         raise ValueError("No public IP address found")
+
+    if parsed.port not in (None, 80, 443):
+        raise ValueError(
+            f"Non-standard port {parsed.port} blocked for {hostname}. "
+            "If this followed a redirect, your network may have intercepted "
+            "the request. No website prediction was made."
+        )
 
     return url
 
@@ -83,19 +84,16 @@ def validate_public_url(url):
 # 2. FETCH WEBPAGE SAFELY
 # -------------------------------------------------
 
+
 def fetch_webpage(url):
 
     session = requests.Session()
-
-    # Avoid automatically following redirects.
-    # Each redirect destination is validated separately.
     session.trust_env = False
 
     current_url = url
     redirect_count = 0
 
     try:
-
         while True:
             parsed = urlparse(current_url)
 
@@ -103,62 +101,91 @@ def fetch_webpage(url):
             print("Detected port:", parsed.port)
             print("Scheme:", parsed.scheme)
 
-
             validate_public_url(current_url)
 
-            response = session.get(
-                current_url,
-                headers=HEADERS,
-                timeout=TIMEOUT,
-                allow_redirects=False,
-                stream=True
-            )
-            print("HTTP Status:", response.status_code)
-            print("Redirect Location:", response.headers.get("Location"))
+            try:
+                response = session.get(
+                    current_url,
+                    headers=HEADERS,
+                    timeout=TIMEOUT,
+                    allow_redirects=False,
+                    stream=True,
+                    verify=True
+                )
 
-            if response.status_code in [301, 302, 303, 307, 308]:
+            except SSLError as e:
+                raise ValueError(
+                    "SSL certificate verification failed. "
+                    "The website cannot be safely analysed."
+                ) from e
 
-                location = response.headers.get("Location")
+            except Timeout as e:
+                raise ValueError(
+                    "Website connection timed out."
+                ) from e
+
+            except ConnectionError as e:
+                raise ValueError(
+                    "Unable to connect to the website. "
+                    "Check DNS or network connectivity."
+                ) from e
+
+            except RequestException as e:
+                raise ValueError(
+                    "Website request failed."
+                ) from e
+
+            try:
+                print("HTTP Status:", response.status_code)
+                print(
+                    "Redirect Location:",
+                    response.headers.get("Location")
+                )
+
+                if response.status_code in [301, 302, 303, 307, 308]:
+
+                    location = response.headers.get("Location")
+
+                    if not location:
+                        raise ValueError("Redirect location missing")
+
+                    if redirect_count >= MAX_REDIRECTS:
+                        raise ValueError("Too many redirects")
+
+                    current_url = urljoin(current_url, location)
+                    redirect_count += 1
+                    continue
+
+                response.raise_for_status()
+
+                content_type = response.headers.get(
+                    "Content-Type", ""
+                ).lower()
+
+                if "text/html" not in content_type:
+                    raise ValueError(
+                        "Website did not return HTML content"
+                    )
+
+                html_content = bytearray()
+
+                for chunk in response.iter_content(chunk_size=8192):
+                    html_content.extend(chunk)
+
+                    if len(html_content) > MAX_HTML_SIZE:
+                        raise ValueError(
+                            "Webpage exceeds 1 MB limit"
+                        )
+
+                html = bytes(html_content).decode(
+                    response.encoding or "utf-8",
+                    errors="replace"
+                )
+
+                return html, current_url, redirect_count
+
+            finally:
                 response.close()
-
-                if not location:
-                    raise ValueError("Redirect location missing")
-
-                if redirect_count >= MAX_REDIRECTS:
-                    raise ValueError("Too many redirects")
-
-                current_url = urljoin(current_url, location)
-                redirect_count += 1
-                continue
-
-            response.raise_for_status()
-
-            content_type = response.headers.get(
-                "Content-Type", ""
-            ).lower()
-
-            if "text/html" not in content_type:
-                response.close()
-                raise ValueError("Website did not return HTML content")
-
-            html_content = bytearray()
-
-            for chunk in response.iter_content(chunk_size=8192):
-
-                html_content.extend(chunk)
-
-                if len(html_content) > MAX_HTML_SIZE:
-                    response.close()
-                    raise ValueError("Webpage exceeds 1 MB limit")
-
-            response.close()
-
-            html = bytes(html_content).decode(
-                response.encoding or "utf-8",
-                errors="replace"
-            )
-
-            return html, current_url, redirect_count
 
     finally:
         session.close()
@@ -168,41 +195,102 @@ def fetch_webpage(url):
 # 3. DOMAIN COMPARISON
 # -------------------------------------------------
 
-def get_registered_domain(url):
 
+def get_registered_domain(url):
     hostname = urlparse(url).hostname
 
     if not hostname:
         return ""
 
-    extracted = tldextract.extract(hostname)
+    extracted = tldextract.TLDExtract(
+        suffix_list_urls=(),
+        include_psl_private_domains=True
+    )(hostname)
 
-    return (
-        extracted.domain + "." + extracted.suffix
-        if extracted.suffix
-        else hostname.lower()
-    )
+    if extracted.domain and extracted.suffix:
+        return f"{extracted.domain}.{extracted.suffix}".lower()
+
+    return hostname.lower()
 
 
 def is_external(resource_url, website_url):
-
     if not resource_url:
         return False
 
     absolute_url = urljoin(website_url, resource_url)
-
     parsed = urlparse(absolute_url)
 
-    if parsed.scheme not in ("http", "https"):
+    if parsed.scheme.lower() not in ("http", "https"):
         return False
 
-    return (
-        get_registered_domain(absolute_url)
-        != get_registered_domain(website_url)
-    )
+    resource_domain = get_registered_domain(absolute_url)
+    website_domain = get_registered_domain(website_url)
+
+    if not resource_domain or not website_domain:
+        return False
+
+    return resource_domain != website_domain
+
 
 
 # -------------------------------------------------
+
+
+def extract_ssl_final_state(url):
+    """
+    UCI-style SSL feature encoding:
+      1  = HTTPS, trusted certificate, age >= 365 days
+      0  = HTTPS, trusted certificate, age < 365 days
+     -1  = HTTP or invalid/untrusted certificate
+    """
+    parsed = urlparse(url)
+
+    if parsed.scheme.lower() != "https":
+        return -1
+
+    hostname = parsed.hostname
+    if not hostname:
+        return -1
+
+    port = parsed.port or 443
+    context = ssl.create_default_context()
+
+    try:
+        with socket.create_connection(
+            (hostname, port), timeout=TIMEOUT
+        ) as raw:
+            with context.wrap_socket(
+                raw, server_hostname=hostname
+            ) as tls:
+
+                cert = tls.getpeercert()
+                not_before = cert.get("notBefore")
+
+                if not not_before:
+                    return None
+
+                cert_start = datetime.fromtimestamp(
+                    ssl.cert_time_to_seconds(not_before),
+                    tz=timezone.utc
+                )
+
+                age_days = (
+                    datetime.now(timezone.utc) - cert_start
+                ).days
+
+                if age_days >= 365:
+                    return 1
+
+                return 0
+
+    except ssl.SSLCertVerificationError:
+        return -1
+
+    except (socket.timeout, TimeoutError, OSError):
+        return None
+
+
+
 # 4. WEBPAGE FEATURE EXTRACTION
 # -------------------------------------------------
 
@@ -213,6 +301,14 @@ def extract_webpage_features(url):
     soup = BeautifulSoup(html, "html.parser")
 
     features = {}
+
+    # 0. SSL FINAL STATE
+    features["SSLfinal_State"] = extract_ssl_final_state(final_url)
+    if features["SSLfinal_State"] is None:
+        raise ValueError(
+            "SSLfinal_State could not be checked because the TLS connection "
+            "was unavailable. No prediction was made."
+        )
 
     # 1. FAVICON
 
@@ -261,25 +357,46 @@ def extract_webpage_features(url):
 
 
 # URL OF ANCHOR
+    
+    # URL OF ANCHOR
+    # Count only HTTP/HTTPS anchors pointing to a different
+    # registered domain. Ignore fragments and non-web protocols.
+
     anchors = soup.find_all("a", href=True)
+    usable_anchors = []
 
-    if anchors:
-      external_anchors = sum(
-        is_external(anchor.get("href"), final_url)
-        for anchor in anchors
-    )
-      external_anchor_ratio = (
-        external_anchors / len(anchors)
-    ) * 100
-    else:
-      external_anchor_ratio = 100
+    for anchor in anchors:
+        href = (anchor.get("href") or "").strip()
 
-    if external_anchor_ratio < 31:
-      features["URL_of_Anchor"] = 1
-    elif external_anchor_ratio <= 67:
-      features["URL_of_Anchor"] = 0
+        if not href:
+            continue
+
+        absolute_url = urljoin(final_url, href)
+        parsed_anchor = urlparse(absolute_url)
+
+        if parsed_anchor.scheme.lower() not in ("http", "https"):
+            continue
+
+        usable_anchors.append(href)
+
+    if not usable_anchors:
+        features["URL_of_Anchor"] = 0
     else:
-      features["URL_of_Anchor"] = -1
+        external_anchors = sum(
+            1 for href in usable_anchors
+            if is_external(href, final_url)
+        )
+
+        external_anchor_ratio = (
+            external_anchors / len(usable_anchors)
+        ) * 100
+
+        if external_anchor_ratio < 31:
+            features["URL_of_Anchor"] = 1
+        elif external_anchor_ratio <= 67:
+            features["URL_of_Anchor"] = 0
+        else:
+            features["URL_of_Anchor"] = -1
 
     
 

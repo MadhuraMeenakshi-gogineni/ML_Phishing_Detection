@@ -14,15 +14,21 @@ DNS_TIMEOUT = 5
 extract_domain = tldextract.TLDExtract(suffix_list_urls=())
 
 
+
 def get_domain(url):
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
 
     hostname = urlparse(url).hostname
+
     if not hostname:
         raise ValueError("Invalid website URL")
 
-    extracted = extract_domain(hostname)
+    extracted = tldextract.TLDExtract(
+        suffix_list_urls=(),
+        include_psl_private_domains=True
+    )(hostname)
+
     if not extracted.domain or not extracted.suffix:
         raise ValueError("Unable to identify registered domain")
 
@@ -134,9 +140,9 @@ def extract_dns_record(domain):
 
     return -1
 
-
 def extract_domain_features(url):
     domain = get_domain(url)
+
     print("\nRegistered domain:", domain)
 
     # One WHOIS request supplies both date-based features.
@@ -152,10 +158,8 @@ def extract_domain_features(url):
             extract_registration_length_from_date(expiry_date),
         "age_of_domain":
             extract_domain_age_from_date(creation_date),
-        "DNSRecord":
-            extract_dns_record(domain),
+        "DNSRecord": extract_dns_record(domain),
     }
-
 
 if __name__ == "__main__":
     for test_url in (
@@ -171,3 +175,5 @@ if __name__ == "__main__":
                 print(f"{feature}: {value}")
         except Exception as error:
             print("Extraction error:", error)
+
+
