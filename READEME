@@ -1,0 +1,138 @@
+ing Machine Learning
+
+1. Introduction
+
+Phishing is a type of cyberattack in which attackers create fraudulent websites that resemble legitimate ones to obtain sensitive information, such as usernames, passwords, banking details, and personal data.
+
+This project develops a **machine learning-based approach** for detecting phishing websites. The approach uses website-related features to perform **binary classification**, labeling each website as either legitimate or phishing.
+
+Three **supervised machine learning algorithms** (**Random Forest**, **Support Vector Machine (SVM)**, and **Logistic Regression**) are implemented and evaluated to identify the most suitable classification model.
+
+2. Project Objectives
+
+- Develop an automated system for phishing website detection.
+- Identify patterns and characteristics associated with phishing websites.
+- Apply supervised machine learning algorithms for website classification.
+- Compare the performance of different classification algorithms.
+- Evaluate the models using standard performance metrics.
+- Identify the most suitable model based on experimental results.
+
+3. Dataset Description
+
+The project uses a dataset containing website characteristics and the corresponding classification labels.
+
+**Dataset information:**
+
+| Parameter | Description |
+|---|---|
+| Total records | 10,698 |
+| Total columns | 31 |
+| Selected features | 9 |
+| Legitimate websites | 5,945 (about 55.6%) |
+| Phishing websites | 4,753 (about 44.4%) |
+| Classification type | Binary classification |
+
+**Target variable:**
+
+- `1`: Legitimate website
+- `-1`: Phishing website
+
+Before model training, the dataset is **preprocessed** and the relevant features are selected for classification. The selected features are: [list the 9 features here]. The selection method used was: [e.g., correlation analysis / feature importance].
+
+4. Methodology
+
+The proposed system follows these steps:
+
+1. Dataset loading and inspection.
+2. Data preprocessing and preparation.
+3. Selection of relevant website features (**feature selection**).
+4. Splitting of the data into **training and testing sets**.
+5. Implementation of Random Forest, SVM, and Logistic Regression.
+6. Model evaluation using appropriate performance metrics.
+7. Comparative analysis and selection of the preferred model.
+
+**Five-fold grouped cross-validation** is also used to assess model performance across multiple data partitions while keeping groups separate. This prevents **data leakage** between related samples. The groups are defined by: [e.g., domain name].
+
+5. Algorithms Implemented
+
+Random Forest
+An **ensemble learning** algorithm that combines multiple **decision trees** to improve classification performance and capture complex, **non-linear relationships** among features.
+
+Support Vector Machine (SVM)
+A supervised learning algorithm that finds an optimal **decision boundary (hyperplane)** between phishing and legitimate website samples.
+
+Logistic Regression
+A statistical classification algorithm that estimates the **probability** of a sample belonging to a particular class.
+
+The three algorithms are compared using **accuracy, precision, recall, and F1-score**. Random Forest is selected as the preferred model based on the overall experimental evaluation.
+
+6. Performance Evaluation
+
+The following metrics are used to evaluate the classification models:
+
+- **Accuracy:** The proportion of correctly classified samples.
+- **Precision:** The proportion of correctly predicted positive samples among all predicted positive samples.
+- **Recall:** The proportion of actual positive samples that are correctly identified.
+- **F1-Score:** The **harmonic mean** of precision and recall.
+
+In this project, the positive class is: [phishing (-1) / legitimate (1)].
+
+These metrics provide a comparative assessment of the models and their ability to identify phishing websites.
+
+**Results summary:**
+
+| Model | Accuracy | Precision | Recall | F1-Score |
+|---|---|---|---|---|
+| Random Forest | [ ] | [ ] | [ ] | [ ] |
+| SVM | [ ] | [ ] | [ ] | [ ] |
+| Logistic Regression | [ ] | [ ] | [ ] | [ ] |
+
+7. Technologies and Tools
+
+- **Programming Language:** Python
+- **Data Processing:** Pandas, NumPy
+- **Machine Learning:** Scikit-learn
+- **Data Visualization:** Matplotlib, Seaborn
+- **Development Environment:** Jupyter Notebook
+
+8. Project Structure
+
+Phishing-Website-Detection/
+│
+├── Dataset/
+├── Notebooks/
+├── Models/
+├── Results/
+├── requirements.txt
+└── README.md
+
+The directory structure may be modified to match the actual project implementation.
+
+9. Installation and Execution
+
+Clone the repository:
+
+git clone https://github.com/your-username/Phishing-Website-Detection.git
+
+Navigate to the project directory:
+
+cd Phishing-Website-Detection
+
+Install the required dependencies:
+
+pip install -r requirements.txt
+
+Launch Jupyter Notebook:
+
+jupyter notebook
+
+Open the project notebook and execute the cells sequentially to perform data preprocessing, model training, and evaluation.
+
+10. Future Scope
+
+The project can be extended through the following improvements:
+
+- Integration of **real-time phishing website detection**.
+- Development of a **browser extension** for website verification.
+- Exploration of **deep learning models** (such as CNN and LSTM) to improve detection accuracy.
+- Use of **URL-based and content-based features** to detect newer phishing techniques.
